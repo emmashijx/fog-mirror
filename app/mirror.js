@@ -1,5 +1,5 @@
 import { makeImpression } from './impression.js';
-import { makeWaterBeads } from './condensation.js?v=beads';
+import { depositCloud, makeWaterBeads } from './condensation.js?v=beads';
 
 const MARK_LIFETIME = 60;
 const MARK_FADE_START = 45;
@@ -14,16 +14,6 @@ function layer(width, height, options) {
   canvas.width = width;
   canvas.height = height;
   return canvas.getContext('2d', options);
-}
-
-function depositCloud(ctx, x, y, radius, opacity) {
-  const cloud = ctx.createRadialGradient(x, y, radius * 0.09, x, y, radius);
-  cloud.addColorStop(0, `rgba(255,255,255,${opacity})`);
-  cloud.addColorStop(0.48, `rgba(255,255,255,${opacity * 0.63})`);
-  cloud.addColorStop(0.80, `rgba(255,255,255,${opacity * 0.19})`);
-  cloud.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = cloud;
-  ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
 }
 
 function erase(ctx, { from, to, width, control, footprintAngle }) {
@@ -85,7 +75,7 @@ export class Mirror {
     this.fog.drawImage(previous, (width - previous.width * scale) / 2,
       (height - previous.height * scale) / 2, previous.width * scale, previous.height * scale);
     this.sample = layer(width / 2, height / 2);
-    this.wetSurface = this.wetAppearance = this.beads = null;
+    this.wetSurface = this.wetAppearance = this.beads = this.beadPattern = null;
     this.appearanceDirty = this.surfaceDirty = true;
   }
 
@@ -110,7 +100,8 @@ export class Mirror {
     if (this.sinceFog !== Infinity && this.sinceFog >= MARK_LIFETIME) {
       this.fog.clearRect(0, 0, this.width, this.height);
       this.sinceFog = Infinity;
-      this.surfaceDirty = true;
+      this.beads = this.beadPattern = null;
+      this.appearanceDirty = this.surfaceDirty = true;
     }
   }
 
@@ -131,6 +122,17 @@ export class Mirror {
     const opacity = this.legacyFog ? Math.min(0.26, strength * seconds * 6) :
       -Math.expm1(-strength * Math.max(0, seconds) * 6);
     if (opacity <= 0) return;
+    // Restore the same resolved pattern so the edge of a wipe never cuts
+    // between two unrelated drops. The fog mask reveals the new breath.
+    if (this.beadsErased && this.beads) {
+      const ctx = this.beads.getContext('2d');
+      ctx.save();
+      ctx.globalCompositeOperation = 'copy';
+      ctx.drawImage(this.beadPattern, 0, 0);
+      ctx.restore();
+      this.beadsErased = false;
+      this.appearanceDirty = true;
+    }
     if (this.sinceFog > MARK_FADE_START && this.sinceFog < MARK_LIFETIME) {
       this.reduceOpacity(this.fog, 1 - this.fogOpacity);
     }
@@ -142,6 +144,10 @@ export class Mirror {
 
   wipe(stroke) {
     erase(this.fog, stroke);
+    if (this.beads) {
+      erase(this.beads.getContext('2d'), stroke);
+      this.beadsErased = this.appearanceDirty = true;
+    }
     this.surfaceDirty = true;
   }
 
@@ -150,11 +156,15 @@ export class Mirror {
     const local = view ? points.map(point => ({ x: point.x - x, y: point.y - y })) : points;
     const print = makeImpression(local, width, height);
     if (!print) return false;
-    const ctx = this.fog;
-    ctx.save();
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.drawImage(print.image, print.x + x, print.y + y);
-    ctx.restore();
+    const layers = [this.fog];
+    if (this.beads) layers.push(this.beads.getContext('2d'));
+    for (const ctx of layers) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.drawImage(print.image, print.x + x, print.y + y);
+      ctx.restore();
+    }
+    if (this.beads) this.beadsErased = this.appearanceDirty = true;
     this.surfaceDirty = true;
     return true;
   }
@@ -163,6 +173,15 @@ export class Mirror {
     this.wetness = Math.max(0, Math.min(1, value));
     this.appearanceDirty = true;
     this.surfaceDirty = true;
+  }
+
+  ensureBeads() {
+    if (this.beads) return;
+    this.beadPattern = makeWaterBeads(this.width, this.height);
+    const active = layer(this.width, this.height);
+    active.drawImage(this.beadPattern, 0, 0);
+    this.beads = active.canvas;
+    this.beadsErased = false;
   }
 
   fogSurface() {
@@ -175,9 +194,9 @@ export class Mirror {
       const appearance = this.wetAppearance;
       appearance.clearRect(0, 0, this.width, this.height);
       appearance.fillStyle = 'white';
-      appearance.globalAlpha = 1 - this.wetness * 0.57;
+      appearance.globalAlpha = 1 - this.wetness * 0.91;
       appearance.fillRect(0, 0, this.width, this.height);
-      this.beads ??= makeWaterBeads(this.width, this.height);
+      this.ensureBeads();
       appearance.globalAlpha = Math.max(0, (this.wetness - 0.15) / 0.85);
       appearance.drawImage(this.beads, 0, 0);
       appearance.globalAlpha = 1;
@@ -204,6 +223,9 @@ export class Mirror {
 
   clear() {
     this.sinceFog = Infinity;
+    this.beads = this.beadPattern = null;
+    this.beadsErased = false;
+    this.appearanceDirty = true;
     this.surfaceDirty = true;
     for (const ctx of [this.fog, this.sample]) {
       ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
