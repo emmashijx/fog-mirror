@@ -90,9 +90,8 @@ export class Mirror {
 
   inDrawingArea({ x, y }, view) {
     const { x: left, y: top, width, height } = view ?? this.canvasBounds;
-    const margin = Math.min(width, height) * 0.08;
-    return x >= left + margin && x <= left + width - margin &&
-      y >= top + margin && y <= top + height - margin;
+    // Canvas clipping already handles partial brush footprints.
+    return x >= left && x <= left + width && y >= top && y <= top + height;
   }
 
   fade(seconds) {

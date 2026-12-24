@@ -41,6 +41,7 @@ export function resolveHandPose(points, gesture, drawing = false) {
   if (gesture?.score >= 0.65 && gesture.name !== 'None') {
     if (gesture.name === 'Open_Palm') return { pose: 'open', source: 'model' };
     if (gesture.name === 'Pointing_Up') return { pose: 'point', source: 'model' };
+    if (drawing && classifyHand(points, true) === 'point') return { pose: 'point', source: 'rules' };
     return { pose: 'other', source: 'model' };
   }
   return { pose: classifyHand(points, drawing), source: 'rules' };

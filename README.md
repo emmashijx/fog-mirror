@@ -15,7 +15,7 @@ is included for the receiving developer.
 
 - Open and move your mouth to add fog. After you stop adding fog, it lingers and fades out at one minute.
 - Use **Fog appearance** to move from dry mist to more transparent wet fog with stationary water beads.
-- Extend only your index finger inside the mirror. Push it toward the camera to press a small fingertip shape into the fog, then move it sideways to draw. Pull back at the end to lift off while keeping your finger extended. Drawing also stops near the edges.
+- Extend only your index finger inside the mirror. Push it toward the camera to press a small fingertip shape into the fog, then move it sideways to draw. Pull back at the end to lift off while keeping your finger extended. You can draw up to the visible edges. Leaving the mirror stops the stroke.
 - Spread your fingers and hold your hand mostly still to clear a hand-shaped opening. Fresh fog covers the opening exactly as it covers a line.
 - Show your open hand, move it closer to the camera, then wave to clear a broad path.
 - Select **Enter fullscreen** in the upper-right corner to fill the display. Press Esc or use **Exit fullscreen** to return.
@@ -67,9 +67,9 @@ The **识别方案对比** panel offers three browser modes, plus the optional l
 | 仅修复版 | Original Hand Landmarker and geometric pose rules | Mouth landmark geometry | Enabled |
 | 原版基线 | Original Hand Landmarker and original rules | Original mouth rules | Original behavior |
 
-Switching modes keeps the camera enabled, stops any current recording, cancels pending photos, clears the fog, and resets gesture calibration. Only the selected mode's models run. Model loading failures are shown; the enhanced mode does not silently substitute the old model. The feedback panel shows the gesture category and score, use of rule assistance, mouth state, and inference duration. Results older than 320 ms never drive interaction.
+Switching modes keeps the camera enabled, stops any current recording, cancels pending photos, clears the fog, and resets gesture calibration. Only the selected mode's models run. Model loading failures are shown; the enhanced mode does not silently substitute the old model. The feedback panel shows the gesture category and score, use of rule assistance, mouth state, and inference duration. Results older than 900 ms are discarded. The tracking watchdog measures time since delivery, independently of inference latency.
 
-The fixed modes end a stroke immediately when the hand is missing, preserve brief pose uncertainty while landmarks remain, keep the approach baseline fixed throughout an open-hand gesture, require spread fingers and an extended thumb for a print, and integrate fog opacity over elapsed time. The original gesture implementation is preserved in `app/legacy-gestures.js` for comparison. All modes retain the existing global fog lifetime: 45 seconds of lingering, fading completely by 60 seconds after the last deposit.
+Browser tracking holds a pressed fingertip through short gaps (260–500 ms depending on frame cadence) without drawing missing frames. It checks motion, hand size, pressure and confident handedness before continuing. The fixed modes keep the approach baseline fixed throughout an open-hand gesture, require spread fingers and an extended thumb for a print, and integrate fog opacity over elapsed time. The original gesture implementation is preserved in `app/legacy-gestures.js` for comparison. All modes retain the existing global fog lifetime: 45 seconds of lingering, fading completely by 60 seconds after the last deposit.
 
 Start pointing at a comfortable distance, then push forward to draw. For a broad wipe, first show the open hand, then bring it closer and wave. Use **清除雾气 / 重新校准** to start a new comparison at your current hand distance. The enhanced mode still simulates fog from facial expression; it does not detect actual breath. `Pointing_Up` does not cover every pointing direction, so uncertain classifications use the geometric rules and are labeled **规则辅助**.
 

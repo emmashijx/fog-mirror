@@ -8,8 +8,9 @@ import { createTracker } from './tracker.js?v=fah-entry';
 import { DebugOverlay } from './debug-overlay.js?v=fah-stroke';
 import { indexThresholds } from './index-pressure.js?v=fah-stroke';
 
-const INFERENCE_INTERVAL = 42;
-const STALE_LANDMARKS = 320;
+const INFERENCE_INTERVAL = 30;
+const STALE_LANDMARKS = 900;
+const FOG_HOLD_MS = 320;
 const PHOTO_DELAY = 3000;
 const PHOTO_TYPE = 'image/jpeg';
 const MP4_UNAVAILABLE = 'MP4 recording is unavailable in this browser.';
@@ -328,7 +329,7 @@ async function startCamera() {
   await loadTracking(session);
 }
 
-async function loadTracking(session) {
+async function loadTracking(session, retry = false) {
   session.trackingController?.abort();
   session.tracker?.close();
   session.tracker = null;
@@ -344,8 +345,11 @@ async function loadTracking(session) {
   const controller = new AbortController();
   session.trackingController = controller;
   mirror.legacyFog = !import.meta.release && session.mode === 'original';
-  mirror.clear();
-  liveState.textContent = 'Loading gestures…';
+  if (!retry) {
+    mirror.clear();
+    session.retried = false;
+  }
+  liveState.textContent = retry ? 'Reconnecting…' : 'Loading gestures…';
   if (!import.meta.release) {
     session.acceptedTimes = [];
     debug.clear('正在加载模型', RECOGNITION_MODES[session.mode].label);
@@ -392,7 +396,8 @@ function render(session, timestamp) {
   session.lastFrame = timestamp;
   mirror.fade(seconds);
   const fah = !import.meta.release && session.mode === 'fah';
-  const lastUpdate = fah ? session.lastResultReceived : session.lastResult;
+  // Latency at capture and silence since delivery are different clocks.
+  const lastUpdate = session.lastResultReceived;
   const resultAge = timestamp - lastUpdate;
   if (Number.isFinite(lastUpdate) && resultAge >= STALE_LANDMARKS && !session.stale) {
     session.stale = true;
@@ -409,7 +414,7 @@ function render(session, timestamp) {
     setStatus('Tracking paused. Waiting for a fresh frame…', 'loading');
   }
   if (fah && session.hand.pointPressed && resultAge >= FAH_STROKE_GAP) session.hand.reset();
-  if (session.fog && timestamp - session.lastResult < STALE_LANDMARKS) {
+  if (session.fog && timestamp - session.lastResultReceived < FOG_HOLD_MS) {
     mirror.fogAt(session.fog, !import.meta.release && session.mode === 'original' ? Math.min(seconds, 0.1) : seconds);
   }
   mirror.draw(video);
@@ -418,7 +423,7 @@ function render(session, timestamp) {
   }
   updateElapsed();
 
-  if (session.tracker && !session.busy && timestamp - session.lastInference >= INFERENCE_INTERVAL &&
+  if (!document.hidden && session.tracker && !session.busy && timestamp - session.lastInference >= INFERENCE_INTERVAL &&
       video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.currentTime !== session.lastVideoTime) {
     session.lastInference = timestamp;
     session.lastVideoTime = video.currentTime;
@@ -438,7 +443,7 @@ async function infer(session, timestamp) {
   const revision = layoutRevision;
   session.busy = true;
   try {
-    const { face, hand, handWorld, handPredicted, gesture, expressions, metrics, tipCamera } =
+    const { face, hand, handWorld, handPredicted, gesture, handedness, expressions, metrics, tipCamera } =
       await session.tracker.detect(mirror.captureFrame(video), timestamp);
     if (camera !== session || controller.signal.aborted || document.hidden || revision !== layoutRevision) return;
     const received = performance.now();
@@ -464,9 +469,10 @@ async function infer(session, timestamp) {
       }
       return;
     }
+    if (session.dropped || session.stale || status.dataset.state !== 'live') setStatus('Camera ready', 'live');
     session.dropped = 0;
     session.stale = false;
-    setStatus('Camera ready', 'live');
+    session.retried = false;
     const points = face && Object.fromEntries(Object.entries(face).map(([i, point]) => [i, mirror.toMirror(point)]));
     session.fog = session.mouth.update(points, timestamp, expressions);
     session.lastResult = timestamp;
@@ -479,9 +485,10 @@ async function infer(session, timestamp) {
       !mirror.inDrawingArea(pointsInMirror[8], view);
     if (outside) session.hand.reset();
     const action = outside ? null : session.hand.update(pose, pointsInMirror, timestamp,
-      isSpreadHand(handWorld ?? hand), { predicted: !import.meta.release && handPredicted });
-    const pausedStroke = !import.meta.release && session.mode === 'fah' && session.hand.pointInterrupted;
-    const label = session.hand.pointPressed && !pausedStroke ? 'Drawing' : 'Live mirror';
+      isSpreadHand(handWorld ?? hand), { predicted: !import.meta.release && handPredicted, handedness });
+    const pausedStroke = session.hand.pointInterrupted;
+    const label = outside ? 'Move finger inside' : pausedStroke ? 'Tracking…' :
+      session.hand.pointPressed ? 'Drawing' : pose === 'point' ? 'Finger detected' : 'Live mirror';
     if (liveState.textContent !== label) liveState.textContent = label;
     if (action?.type === 'print') session.hand.printed = mirror.stamp(action.points, view);
     else if (action) mirror.wipe(action);
@@ -496,7 +503,13 @@ async function infer(session, timestamp) {
     session.mouth.reset();
     session.tracker?.close();
     session.tracker = null;
-    trackingError(error);
+    if (!session.retried && session.mode === 'enhanced' && error.message === 'Tracking timed out') {
+      session.retried = true;
+      setStatus('Reconnecting to hand tracking…', 'loading');
+      await loadTracking(session, true);
+    } else {
+      trackingError(error);
+    }
   } finally {
     if (session.trackingController === controller) session.busy = false;
   }
@@ -631,6 +644,7 @@ if (!import.meta.release) {
 }
 resetInteraction.addEventListener('click', () => {
   if (!camera?.playing) return;
+  layoutRevision++;
   camera.hand?.reset();
   camera.mouth?.reset();
   camera.fog = null;

@@ -1,6 +1,8 @@
 import { handDepth, calibrateIndex, updateIndex } from './index-pressure.js?v=fah-stroke';
 
-const HAND_SAMPLE_GAP = 320;
+const HAND_SAMPLE_GAP = 850;
+const RECOVER_POINT_MS = 260;
+const MAX_RECOVERY_MS = 500;
 export const FAH_STROKE_GAP = 520;
 
 const fingers = [
@@ -153,19 +155,28 @@ export class HandGesture {
     if (!import.meta.release) this.sparseSamples = sparseSamples;
   }
 
-  update(pose, points, timestamp, allowPrint = isSpreadHand(points), { predicted = false } = {}) {
+  update(pose, points, timestamp, allowPrint = isSpreadHand(points), { predicted = false, handedness } = {}) {
+    const previous = this.sample;
+    const elapsed = previous ? Math.max(1, timestamp - previous.timestamp) : Infinity;
+    const recovery = Math.min(MAX_RECOVERY_MS, Math.max(RECOVER_POINT_MS, (previous?.interval ?? 0) * 2.25));
+    const side = handedness?.score >= 0.90 ? handedness.name : null;
+    // Never paint from predictions. Keep the last confirmed contact briefly,
+    // without advancing its clock, so repeated misses cannot extend the hold.
+    if (!this.sparseSamples && this.pointPressed && (!points || pose === 'other') &&
+        elapsed <= recovery) {
+      this.pointInterrupted = true;
+      return null;
+    }
     if (!points) {
       this.reset();
       return null;
     }
-    const previous = this.sample;
-    const elapsed = previous ? Math.max(1, timestamp - previous.timestamp) : Infinity;
     const sparseStroke = !import.meta.release && this.sparseSamples && this.pointPressed;
     const maxGap = sparseStroke ? FAH_STROKE_GAP : HAND_SAMPLE_GAP;
     // Keep a short hold during pose uncertainty or FAH's prediction-only frames.
     if (pose === 'other' && previous?.pose === 'open' && elapsed <= 125) return null;
-    if (pose === 'other' && this.pointPressed &&
-        (sparseStroke ? (predicted || !this.pointInterrupted) && elapsed <= maxGap : elapsed <= 135)) {
+    if (pose === 'other' && sparseStroke &&
+        (predicted || !this.pointInterrupted) && elapsed <= maxGap) {
       this.pointInterrupted = true;
       return null;
     }
@@ -178,15 +189,28 @@ export class HandGesture {
     const rawTip = points[8];
     const movement = previous ? distance(previous.rawTip, rawTip) : 0;
     const interrupted = this.pointInterrupted || elapsed > HAND_SAMPLE_GAP;
-    const palmJump = previous && distance(palm, previous.palm) > size * 1.55;
-    const tipJump = movement > size * 1.6 || (sparseStroke && interrupted ?
-      movement > size * 0.85 : this.pointInterrupted && (movement > size * 0.6 || elapsed > 165));
     const palmMotion = previous && { x: palm.x - previous.rawPalm.x, y: palm.y - previous.rawPalm.y };
-    const fastPoint = !import.meta.release && sparseStroke && pose === 'point' && elapsed <= maxGap && (palmJump || tipJump) &&
-      followsFastPoint(previous, palmMotion, rawTip, size, elapsed, interrupted);
-    if (!previous || previous.pose !== pose || elapsed > maxGap || (palmJump && !fastPoint)) {
+    const palmJump = previous && distance(palm, previous.rawPalm) > size * 1.55;
+    const tipJump = movement > size * (interrupted ? 0.85 : 1.6);
+    const fastPoint = this.pointPressed && pose === 'point' && elapsed <= maxGap &&
+      (palmJump || tipJump) && followsFastPoint(previous, palmMotion, rawTip, size, elapsed, interrupted);
+    let restart = side && previous?.side && side !== previous.side;
+    if (!restart && !sparseStroke && this.pointPressed && pose === 'point') {
+      const span = Math.min(previous.size, size);
+      const changedSize = Math.max(previous.size, size) > span * 1.35;
+      const tooFar = Math.max(movement, distance(palm, previous.rawPalm)) > span * 0.85;
+      // Never bridge a long absence, a different hand, or a large blind jump.
+      restart = (interrupted && (elapsed > recovery || changedSize || (tooFar && !fastPoint))) ||
+        (elapsed > 350 && tooFar);
+      // A single implausible landmark is often noise. Don't calibrate on it.
+      if (!interrupted && elapsed <= recovery && (tipJump || palmJump) && !fastPoint) {
+        this.pointInterrupted = true;
+        return null;
+      }
+    }
+    if (!previous || restart || previous.pose !== pose || elapsed > maxGap || (palmJump && !fastPoint)) {
       this.reset();
-      this.sample = { pose, palm, rawPalm: palm, size, tip: rawTip, rawTip, timestamp };
+      this.sample = { pose, palm, rawPalm: palm, size, tip: rawTip, rawTip, timestamp, side };
       this.anchor = palm;
       this.sweepStart = palm;
       this.steadySince = timestamp;
@@ -196,9 +220,14 @@ export class HandGesture {
     }
 
     const center = mix(previous.palm, palm, 0.72);
-    const rate = 4 + 20 * Math.min(1, movement / elapsed / (size / 75));
-    const tip = mix(previous.tip, rawTip, 1 - Math.exp(-rate * elapsed / 1000));
-    this.sample = { pose, palm: center, rawPalm: palm, palmMotion, size, tip, rawTip, timestamp };
+    // Filter tiny tremors, but follow deliberate motion within one sample.
+    const speed = Math.max(movement, distance(previous.tip, rawTip)) / elapsed;
+    const rate = 9 + 55 * Math.min(1, speed / (size / 155));
+    const residual = Math.min(Math.exp(-rate * elapsed / 1000), 4 / Math.max(4, distance(previous.tip, rawTip)));
+    const tip = mix(previous.tip, rawTip, 1 - residual);
+    const interval = interrupted ? previous.interval : elapsed;
+    this.sample = { pose, palm: center, rawPalm: palm, palmMotion, size, tip, rawTip, timestamp,
+      interval, side: side ?? previous.side };
 
     if (pose === 'point') {
       if (tipJump && !fastPoint) {
@@ -306,12 +335,14 @@ export class HandGesture {
     const previous = this.stroke;
     const control = previous?.control ?? previousTip;
     const from = previous?.end ?? control;
-    if (distance(control, tip) < 1.6) {
+    const step = distance(control, tip);
+    if (step < 1.6 && distance(from, tip) < 1.6) {
       if (!previous) this.stroke = { control, end: from };
       return null;
     }
-    // A join on the line between adjacent controls keeps both tangents aligned.
-    const to = mix(control, tip, !import.meta.release && this.sparseSamples ? 0.68 : 0.5);
+    // Keep tangents aligned, cap trailing distance on fast moves and
+    // finish the last segment even if the fingertip stops at the endpoint.
+    const to = step < 1.6 ? tip : mix(control, tip, Math.max(0.64, 1 - 6 / step));
     const brush = fingertipWidth(size);
     const width = previous?.width ? previous.width * 0.88 + brush * 0.12 : brush;
     this.stroke = { control: tip, end: to, width };

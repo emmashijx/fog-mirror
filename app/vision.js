@@ -40,6 +40,9 @@ export async function createVision(mode = 'enhanced') {
         face: landmarks ? Object.fromEntries([13, 14, 61, 291].map(i => [i, landmarks[i]])) : null,
         hand: handResult.landmarks?.[0] ?? null,
         handWorld: handResult.worldLandmarks?.[0] ?? null,
+        handedness: handResult.handedness?.[0]?.[0] ? {
+          name: handResult.handedness[0][0].categoryName, score: handResult.handedness[0][0].score,
+        } : null,
         gesture: category ? { name: category.categoryName, score: category.score } : null,
         expressions: enhanced ? Object.fromEntries((faceResult.faceBlendshapes[0]?.categories ?? [])
           .map(category => [category.categoryName, category.score])) : null,
