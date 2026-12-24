@@ -38,12 +38,12 @@ function fixture() {
     };
     camera = { playing: true, trackingController: new AbortController() };
   `);
-  async function frame(x, { z = -60, dt = 50, latency = 12, side = 'Left', drift = 0, gesture = 'Pointing_Up' } = {}) {
+  async function frame(x, { z = -60, dt = 50, latency = 12, side = 'Left', drift = 0, row = 0, gesture = 'Pointing_Up' } = {}) {
     const t = now;
     const hand = Array.from({ length: 21 }, (_, i) => {
       const [dx, y] = ({ 0: [45, 360], 5: [10, 250], 7: [0, 150],
         8: [drift, 100], 9: [45, 240], 17: [110, 270] })[i] ?? [45, 240];
-      return { x: 1 - (x + dx) / 960, y: y / 640, z: i === 8 ? z / 960 : 0 };
+      return { x: 1 - (x + dx) / 960, y: (y + row) / 640, z: i === 8 ? z / 960 : 0 };
     });
     ctx.result = x == null ? {} : { hand, gesture: {name: gesture, score: 0.99},
       handedness: { name: side, score: 0.99 } };
@@ -174,4 +174,69 @@ test('one frame of pose uncertainty may recover without a blind stroke', async (
   assert.equal(strokes.length, before);
   await frame(236);
   assert.equal(strokes.length, before+1);
+});
+
+test('two lines at different heights survive variable latency and a missing detection', async () => {
+  const {press, frame, strokes, run} = fixture();
+  await press();
+  for (const latency of [180, 220, 150, 250]) await frame(240 + strokes.length * 12, { latency });
+  await frame(310, { z:0 });
+  await frame(300, { z:0 });
+  await frame(230, { row:90, z:0 });
+  await frame(180, { row:180, z:0 });
+  await frame(160, { row:255, z:0 });
+  const start = strokes.length;
+  await frame(160, { row:255, latency:180 });
+  await frame(172, { row:255, latency:180 });
+  await frame(195, { row:255, latency:180 });
+  await frame(null, { latency:180 });
+  await frame(215, { row:255, latency:180 });
+  await frame(250, { row:255, latency:180 });
+  assert.equal(strokes.length - start, 4);
+  assert.ok(strokes.slice(start).every(s => s.from.y === 355 && s.to.y === 355));
+  assert.equal(run('camera.stats.gaps'), 1);
+  assert.equal(run('camera.stats.resumed'), 1);
+  assert.equal(run('camera.stats.pauses'), 0);
+});
+
+test('a genuine stall counts once and never rejoins the earlier stroke', async () => {
+  const {press, frame, run, strokes} = fixture();
+  await press();
+  const count = strokes.length;
+  await frame(220, {latency: 1200});
+  await frame(225, {latency: 1200});
+  await frame(230);
+  assert.equal(run('camera.stats.pauses'), 1);
+  assert.equal(run('camera.stats.dropped'), 2);
+  assert.equal(strokes.length, count);
+});
+
+test('HTML, application, worker and both vision imports share one runtime revision', () => {
+  const html = readFileSync('dist/index.html','utf8');
+  const app = readFileSync('dist/app.js','utf8');
+  const worker = readFileSync('dist/tracking-worker.js','utf8');
+  const revision = html.match(/app\.js\?v=([a-f0-9]{12})"/)?.[1];
+  assert.ok(revision);
+  assert.ok(html.includes('./style.css?v=' + revision));
+  assert.ok(app.includes('./tracking-worker.js?v=' + revision));
+  for (const js of [app,worker]) assert.ok(js.includes('./vision.js?v=' + revision));
+  assert.equal(fixture().run('buildLabel.textContent'), 'Tracking · ' + revision);
+});
+
+test('face sampling yields to hand tracking without skipping a single hand frame', async () => {
+  let hands = 0, faces = 0;
+  const model = impl => ({createFromOptions: async () => impl});
+  const vision = readFileSync('dist/vision.js','utf8')
+    .replace(/^import .*;$/m,'').replace(/export \{[\s\S]*$/, '')
+    .replaceAll('import.meta.url','"http://localhost/fog-mirror/vision.js"');
+  const create = vm.runInNewContext(vision + '\ncreateVision', {
+    URL, FilesetResolver: { forVisionTasks: async () => ({}) },
+    FaceLandmarker:model({detectForVideo:()=>{ faces++; return {faceLandmarks:[],faceBlendshapes:[]}; }}),
+    GestureRecognizer:model({recognizeForVideo:()=>{ hands++;return {landmarks:hands <= 5 ? [[]] : []}; }}),
+  });
+  const tracker = await create();
+  const skipped = [0,40,80,120,160,200].map(t=>tracker.detect({},t).faceSkipped);
+  assert.deepEqual(skipped,[false,true,true,false,true,false]);
+  assert.equal(hands,6);
+  assert.equal(faces,3);
 });

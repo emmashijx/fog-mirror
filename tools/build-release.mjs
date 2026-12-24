@@ -2,6 +2,7 @@ import { cp, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { stampRelease } from './stamp-release.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const staging = await mkdtemp(join(root, '.release-build-'));
@@ -60,10 +61,11 @@ try {
   await Promise.all(assetNames.map(name => cp(join(root, 'app', name), join(staging, name), {
     recursive: true,
   })));
+  const revision = await stampRelease(staging);
   const output = join(root, 'dist');
   await rm(output, { recursive: true, force: true });
   await rename(staging, output);
-  console.log('Fog Mirror release built in dist/');
+  console.log('Fog Mirror release built in dist/', revision);
 } finally {
   await rm(staging, { recursive: true, force: true });
 }

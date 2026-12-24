@@ -29,14 +29,20 @@ export async function createVision(mode = 'enhanced') {
     face.close();
     throw error;
   }
+  let lastFaceAt = -Infinity;
   return {
     detect(frame, timestamp) {
-      const faceResult = face.detectForVideo(frame, timestamp);
       const handResult = !hand ? {} :
         !import.meta.release && !enhanced ? hand.detectForVideo(frame, timestamp) : hand.recognizeForVideo(frame, timestamp);
-      const landmarks = faceResult.faceLandmarks[0];
+      // Prioritize fingertip samples during writing. A skipped face sample
+      // is not a closed mouth, and must never extend an old breath.
+      const faceSkipped = Boolean(handResult.landmarks?.[0]) && timestamp - lastFaceAt < 110;
+      const faceResult = faceSkipped ? null : face.detectForVideo(frame, timestamp);
+      if (!faceSkipped) lastFaceAt = timestamp;
+      const landmarks = faceResult?.faceLandmarks[0];
       const category = handResult.gestures?.[0]?.[0];
       return {
+        faceSkipped,
         face: landmarks ? Object.fromEntries([13, 14, 61, 291].map(i => [i, landmarks[i]])) : null,
         hand: handResult.landmarks?.[0] ?? null,
         handWorld: handResult.worldLandmarks?.[0] ?? null,
@@ -44,7 +50,7 @@ export async function createVision(mode = 'enhanced') {
           name: handResult.handedness[0][0].categoryName, score: handResult.handedness[0][0].score,
         } : null,
         gesture: category ? { name: category.categoryName, score: category.score } : null,
-        expressions: enhanced ? Object.fromEntries((faceResult.faceBlendshapes[0]?.categories ?? [])
+        expressions: enhanced && faceResult ? Object.fromEntries((faceResult.faceBlendshapes[0]?.categories ?? [])
           .map(category => [category.categoryName, category.score])) : null,
       };
     },

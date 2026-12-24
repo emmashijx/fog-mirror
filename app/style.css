@@ -103,6 +103,9 @@ h1 { font-family: "Instrument Sans", Inter, system-ui, sans-serif; font-size: cl
 .notice:not(:empty) { margin-top: 9px; }
 .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 63px; }
 .status { display: flex; align-items: baseline; gap: 8px; }
+.tracking-info { margin: 3px 0 0 14px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tracking-info summary { cursor: pointer; width: fit-content; }
+.tracking-info p { margin-top: 4px; line-height: 1.45; }
 .status::before { content: ''; background: #7f9699; }
 .status[data-state="live"]::before { background: #81d7d3; }
 .status[data-state="error"]::before { background: #f39788; }

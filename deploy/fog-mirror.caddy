@@ -1,0 +1,9 @@
+handle /fog-mirror {
+    redir * /fog-mirror/ 308
+}
+handle_path /fog-mirror/* {
+    root * /srv/emma/apps/fog-mirror/dist
+    @entry path / /index.html /app.js /style.css /tracking-worker.js /vision.js
+    header @entry Cache-Control "no-cache, must-revalidate"
+    file_server
+}

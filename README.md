@@ -95,3 +95,13 @@ Adjust **前推灵敏度** directly in the mirror, including fullscreen: 0.5× r
 ## Local FAH-S experiment
 
 An additional **FAH-S · 本机实验（CUDA / MPS）** option runs hand tracking in an isolated local service while retaining the three browser modes and the same drawing rules. Windows uses `tools/fah/setup.ps1 -ConfigSource maccap` and `tools/fah/start.ps1`. On Apple Silicon, use `bash tools/fah/setup.sh --python python3.12` and `bash tools/fah/start.sh`, then open `http://127.0.0.1:8766/`. The existing static server remains usable for the browser modes. Windows CUDA inference has been measured; the Mac MPS path requires acceptance on an actual Mac. The experiment displays model timing, effective tracking FPS and backend-specific memory, and exposes a JSON report. Setup supports the user-selected MacCap configuration mirror with a pinned revision and SHA-256 verification. The joint-only adapter disables MANO surface reconstruction; missing or invalid dependencies are reported explicitly. See [the setup and measurement guide](tools/fah/README.md) for reproducible real-video benchmarks and measurement limits.
+
+### Verifying a tracking release
+
+Run `node --test tests/tracking.cjs` after the production build. The release builder
+puts one content-derived revision on the stylesheet, main module, worker and both
+vision imports. Serve HTML and these entry files with `Cache-Control: no-cache,
+must-revalidate` so a normal navigation checks the current release. The small
+Tracking label comes from the running JavaScript. Expand it for session-only
+counts of stalls, discarded late frames, suspected interruptions, recoveries and
+worker retries. These counters do not store video or hand coordinates.

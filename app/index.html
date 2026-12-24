@@ -149,7 +149,13 @@
     </div>
 
     <footer class="toolbar">
-      <p class="status" id="status" role="status" data-state="idle">Camera off</p>
+      <div class="camera-state">
+        <p class="status" id="status" role="status" data-state="idle">Camera off</p>
+        <details class="tracking-info">
+          <summary id="build-label">Loading tracking…</summary>
+          <p id="tracking-stats">No tracking data yet</p>
+        </details>
+      </div>
       <button class="button camera-off" id="stop-camera" type="button" hidden>Turn off camera</button>
     </footer>
     <video id="video" playsinline muted autoplay hidden></video>
