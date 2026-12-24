@@ -5,6 +5,23 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
+// A hand in world coordinates. Joint IDs 4/8/12/16/20 are the five tips.
+function handPose(raised = [8], forward = false) {
+  const points = [{x:0, y:100, z:0}];
+  const thumb = raised.includes(4) ? [[-40,78],[-67,55],[-94,31],[-120,9]] :
+    [[-40,78],[-60,55],[-36,39],[-12,32]];
+  for (const [x,y] of thumb) points.push({x,y,z:-15});
+  for (const [tip,x] of [[8,-45],[12,-12],[16,20],[20,48]]) {
+    points.push({x,y:0,z:0});
+    if (raised.includes(tip)) {
+      for (const d of [38,66,90]) points.push({x,y:forward ? -d*0.12 : -d,z:forward ? -d : 0});
+    } else {
+      points.push({x,y:-10,z:-34},{x,y:18,z:-48},{x,y:39,z:-32});
+    }
+  }
+  return points;
+}
+
 function fixture() {
   let now = 0;
   const elements = new Map();
@@ -38,17 +55,17 @@ function fixture() {
     };
     camera = { playing: true, trackingController: new AbortController() };
   `);
-  async function frame(x, { z = -60, dt = 50, latency = 12, side = 'Left', drift = 0, row = 0, gesture = 'Pointing_Up' } = {}) {
+  async function frame(x, { z = -60, dt = 50, latency = 12, side = 'Left', drift = 0, row = 0, gesture = 'Pointing_Up', shape = handPose() } = {}) {
     const t = now;
     const hand = Array.from({ length: 21 }, (_, i) => {
       const [dx, y] = ({ 0: [45, 360], 5: [10, 250], 7: [0, 150],
         8: [drift, 100], 9: [45, 240], 17: [110, 270] })[i] ?? [45, 240];
       return { x: 1 - (x + dx) / 960, y: (y + row) / 640, z: i === 8 ? z / 960 : 0 };
     });
-    ctx.result = x == null ? {} : { hand, gesture: {name: gesture, score: 0.99},
+    ctx.result = x == null ? {} : { hand, handWorld:shape, gesture: {name: gesture, score: 0.99},
       handedness: { name: side, score: 0.99 } };
     // Ambiguous world landmarks while the image detector still sees a hand.
-    if (gesture === 'None') ctx.result.handWorld = hand.map(() => ({x:0, y:0, z:0}));
+    if (x != null && shape === null) ctx.result.handWorld = hand.map(() => ({x:0, y:0, z:0}));
     for (let ms = 16; ms < latency; ms += 16) run('render(camera,' + (t + ms) + ')');
     now = t + latency;
     await run('infer(camera,' + t + ')');
@@ -169,7 +186,7 @@ test('one frame of pose uncertainty may recover without a blind stroke', async (
   const {press, run, frame, strokes} = fixture();
   await press();
   const before = strokes.length;
-  await frame(220, {gesture:'None'});
+  await frame(220, {gesture:'None',shape:null});
   assert.equal(run('camera.hand.pointInterrupted'), true);
   assert.equal(strokes.length, before);
   await frame(236);
@@ -239,4 +256,70 @@ test('face sampling yields to hand tracking without skipping a single hand frame
   assert.deepEqual(skipped,[false,true,true,false,true,false]);
   assert.equal(hands,6);
   assert.equal(faces,3);
+});
+
+for (const tips of [[],[4],[12],[16],[20],[4,8],[8,12],[8,16],[8,20],[8,12,16]]) {
+  test('wrong finger or multiple tips cannot draw: ' + (tips.join('+') || 'fist'), async () => {
+    for (const gesture of ['Pointing_Up', 'None']) {
+      const {run,frame,strokes} = fixture();
+      await run('loadTracking(camera)');
+      const shape = handPose(tips);
+      for (let i=0;i<6;i++) await frame(200+i*12,{dt:110,z:i ? -65 : 0,shape,gesture});
+      assert.equal(strokes.length, 0, gesture);
+      assert.equal(run('camera.hand.pointPressed'),false);
+      assert.doesNotMatch(run('liveState.textContent'), /finger detected/i);
+    }
+  });
+}
+test('changing fingers during a stroke ends contact without drawing a bridge', async () => {
+  for (const tips of [[12],[4],[16],[20],[8,12],[8,20]]) {
+    const {press,frame,strokes,run}=fixture();
+    await press();
+    const count = strokes.length;
+    await frame(238,{shape:handPose(tips)});
+    assert.equal(run('camera.hand.pointPressed'),false);
+    await frame(255);
+    assert.equal(strokes.length,count);
+  }
+});
+test('conflicting model gestures cannot continue an index stroke', async () => {
+  for (const gesture of ['Victory','Closed_Fist','Thumb_Up','ILoveYou']) {
+    const {press,frame,strokes}=fixture();
+    await press();
+    const count = strokes.length;
+    await frame(235,{gesture});
+    assert.equal(strokes.length,count);
+  }
+});
+test('lens-facing index and sideways index work with geometry alone on either hand', async () => {
+  for (const side of ['Left','Right']) for (const forward of [false,true]) {
+    const {run,frame,strokes}=fixture();
+    const shape=handPose([8],forward).map(({x,y,z})=>({x:y,y:side==='Left' ? -x : x,z}));
+    await run('loadTracking(camera)');
+    for(let i=0;i<6;i++) await frame(180+10*i,{side,shape,dt:110,z:i ? -65 : 0,gesture:'None'});
+    assert.ok(strokes.length>=3);
+  }
+});
+test('an open hand stays a palm and never produces a line', async () => {
+  const {run,frame,strokes}=fixture();
+  await run('loadTracking(camera)');
+  for(let i=0;i<4;i++) await frame(210,{shape:handPose([4,8,12,16,20]),gesture:'Open_Palm'});
+  assert.equal(strokes.filter(a=>a.type==='line').length,0);
+});
+
+test('folded thumb can rest across the palm during a push, even with an uncertain label', async () => {
+  const {run,frame,strokes}=fixture();
+  await run('loadTracking(camera)');
+  for (let i=0;i<6;i++) await frame(180+10*i,{dt:110,z:i ? -65 : 0,gesture:'None'});
+  assert.ok(strokes.length>=3);
+});
+test('a second finger pointing at the lens cannot take over a stroke', async () => {
+  for (const tip of [12,16,20]) {
+    const {press,frame,strokes,run}=fixture();
+    await press();
+    const count = strokes.length;
+    await frame(230,{shape:handPose([8,tip],true)});
+    assert.equal(strokes.length,count);
+    assert.equal(run('camera.hand.pointPressed'),false);
+  }
 });

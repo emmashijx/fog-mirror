@@ -519,7 +519,8 @@ async function infer(session, timestamp) {
       showTrackingStats(session);
     }
     const label = outside ? 'Move finger inside' : pausedStroke ? 'Tracking…' :
-      session.hand.pointPressed ? 'Drawing' : pose === 'point' ? 'Finger detected' : 'Live mirror';
+      session.hand.pointPressed ? 'Drawing' : pose === 'point' ? 'Index finger detected' :
+      pose === 'blocked' ? 'Use only your index finger' : 'Live mirror';
     if (liveState.textContent !== label) liveState.textContent = label;
     if (action?.type === 'print') session.hand.printed = mirror.stamp(action.points, view);
     else if (action) mirror.wipe(action);

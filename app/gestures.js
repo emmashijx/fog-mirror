@@ -35,14 +35,28 @@ export function isSpreadHand(points) {
 }
 
 export function classifyHand(points, drawing = false) {
-  const [index, middle, ring, pinky] = fingers.map(joints => extension(points, joints));
-  const spread = distance3D(points[8], points[20]) > distance3D(points[5], points[17]) * 1.12;
+  const span = distance3D(points[5], points[17]);
+  if (!(span > 0)) return 'other';
+  const bends = fingers.map(joints => extension(points, joints));
+  const [index, middle, ring, pinky] = bends;
+  const spread = distance3D(points[8], points[20]) > span * 1.12;
   const open = index > 0.80 && middle > 0.80 && ring > 0.77 && pinky > 0.73;
   const spreadOpen = spread && index > 0.78 && middle > 0.76 && ring > 0.70 && pinky > 0.59;
-  if (open) return 'open';
-  const curled = Number(middle < 0.82) + Number(ring < 0.82) + Number(pinky < 0.85);
-  if (spreadOpen) return 'open';
-  if (index > (drawing ? 0.73 : 0.83) && curled >= 2) return 'point';
+  if (open || spreadOpen) return 'open';
+
+  // A folded finger can look straight in projection. Check that its tip
+  // actually reaches past the middle joint, including pushes toward the lens.
+  const reaches = ([, joint, , tip]) =>
+    distance3D(points[0], points[tip]) - distance3D(points[0], points[joint]) > span * 0.06 ||
+    points[joint].z - points[tip].z > span * 0.20;
+  const extraFinger = fingers.some((joints, i) => i > 0 && bends[i] > 0.80 && reaches(joints));
+  const thumbOut = extension(points, [1, 2, 3, 4]) > 0.92 &&
+    distance3D(points[4], points[5]) > span * 0.78 &&
+    distance3D(points[4], points[9]) > span * 1.04;
+  // Explicit changes of gesture lift the pen. Only uncertain frames may resume.
+  if (extraFinger || thumbOut || index < 0.60) return 'blocked';
+  if (index >= (drawing ? 0.81 : 0.87) && reaches(fingers[0]) &&
+      bends.slice(1).every(value => value < 0.87)) return 'point';
   return 'other';
 }
 
@@ -156,6 +170,10 @@ export class HandGesture {
   }
 
   update(pose, points, timestamp, allowPrint = isSpreadHand(points), { predicted = false, handedness } = {}) {
+    if (pose === 'blocked') {
+      this.reset();
+      return null;
+    }
     const previous = this.sample;
     const elapsed = previous ? Math.max(1, timestamp - previous.timestamp) : Infinity;
     const recovery = Math.min(MAX_RECOVERY_MS, Math.max(RECOVER_POINT_MS, (previous?.interval ?? 0) * 2.25));

@@ -38,13 +38,14 @@ export const RECOGNITION_MODES = {
 
 export function resolveHandPose(points, gesture, drawing = false) {
   if (!points) return { pose: 'other', source: 'none' };
-  if (gesture?.score >= 0.65 && gesture.name !== 'None') {
-    if (gesture.name === 'Open_Palm') return { pose: 'open', source: 'model' };
-    if (gesture.name === 'Pointing_Up') return { pose: 'point', source: 'model' };
-    if (drawing && classifyHand(points, true) === 'point') return { pose: 'point', source: 'rules' };
-    return { pose: 'other', source: 'model' };
+  const category = gesture?.score >= 0.65 ? gesture.name : 'None';
+  if (category === 'Open_Palm') return { pose: 'open', source: 'model' };
+  const pose = classifyHand(points, drawing);
+  if (category !== 'None' && category !== 'Pointing_Up' && pose !== 'other') {
+    return { pose: 'blocked', source: 'model' };
   }
-  return { pose: classifyHand(points, drawing), source: 'rules' };
+  // Even a confident Pointing_Up label must pass the same index-only check.
+  return { pose, source: category === 'Pointing_Up' && pose === 'point' ? 'model' : 'rules' };
 }
 
 export function createInteraction(mode, sensitivity = 1) {
